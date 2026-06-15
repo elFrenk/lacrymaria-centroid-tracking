@@ -41,7 +41,6 @@ This transformation is useful because the observed motion is often approximately
 
 The pipeline currently supports:
 
-* normalization of raw microscopy frames into clean 8-bit PNG images;
 * segmentation of the organism from the image background;
 * morphological cleaning of the binary mask;
 * hole filling inside the detected body region;
@@ -81,7 +80,6 @@ lacrymaria-kinematics/
 |-- .gitignore
 |
 |-- scripts/
-|   |-- normalize_frames.py
 |   |-- track_lacrymaria_basic.py
 |   |-- plot_tracking_results.py
 |
