@@ -9,8 +9,8 @@ from skimage.measure import label, regionprops
 # USER SETTINGS
 # =========================
 
-INPUT_FOLDER = Path(r"C:\Users\franc\Desktop\lacry_track_100_frames\frames")
-OUTPUT_FOLDER = Path(r"C:\Users\franc\Desktop\lacry_track_100_frames\output")
+INPUT_FOLDER = Path(r"C:\Users\franc\Desktop\lacrymaria-centroid-tracking\frames")
+OUTPUT_FOLDER = Path(r"C:\Users\franc\Desktop\lacrymaria-centroid-tracking\output")
 
 IMAGE_EXTENSIONS = ["*.png", "*.jpg", "*.jpeg", "*.tif", "*.tiff"]
 
@@ -30,9 +30,22 @@ MORPH_KERNEL_SIZE = 5
 # oppure ROI = (x_min, y_min, width, height)
 ROI = None
 
-# Esempio:
-# ROI = (100, 80, 500, 400)
+# Direzione approssimativa verso cui si trova la testa/punta.
+# Coordinate immagine:
+# +x = destra
+# +y = basso
+#
+# Per testa verso alto-destra: (1, -1)
+# Per testa verso destra:      (1, 0)
+# Per testa verso sinistra:    (-1, 0)
+# Per testa verso basso-destra:(1, 1)
+HEAD_DIRECTION_VECTOR = (1, -1)
 
+# Endpoint robusti lungo l'asse principale.
+# Invece di usare il pixel più estremo, usiamo bande terminali percentili.
+ENDPOINT_LOW_PERCENTILE = 2.0
+ENDPOINT_HIGH_PERCENTILE = 98.0
+ENDPOINT_BAND_PERCENT = 3.0
 
 # =========================
 # SETUP
@@ -45,6 +58,10 @@ MASK_FOLDER = OUTPUT_FOLDER / "mask_frames"
 OVERLAY_FOLDER.mkdir(exist_ok=True)
 MASK_FOLDER.mkdir(exist_ok=True)
 
+
+# =========================
+# BASIC UTILITIES
+# =========================
 
 def collect_images(folder: Path):
     files = []
@@ -92,9 +109,9 @@ def segment_lacrymaria(gray_eq):
         )
 
     kernel = cv2.getStructuringElement(
-                cv2.MORPH_ELLIPSE,
-                (MORPH_KERNEL_SIZE, MORPH_KERNEL_SIZE)
-            )
+        cv2.MORPH_ELLIPSE,
+        (MORPH_KERNEL_SIZE, MORPH_KERNEL_SIZE)
+    )
 
     # Rimuove puntini piccoli.
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel, iterations=1)
@@ -104,12 +121,13 @@ def segment_lacrymaria(gray_eq):
 
     return mask
 
+
 def keep_largest_component(mask):
     """
     Tiene solo il componente connesso più grande.
     Input/output: uint8 0/255.
     """
-    num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(
         mask.astype(np.uint8),
         connectivity=8
     )
@@ -117,7 +135,7 @@ def keep_largest_component(mask):
     if num_labels <= 1:
         return np.zeros_like(mask)
 
-    # label 0 = sfondo, quindi parto da 1
+    # label 0 = sfondo
     areas = stats[1:, cv2.CC_STAT_AREA]
     largest_label = 1 + np.argmax(areas)
 
@@ -155,8 +173,7 @@ def select_main_component(mask):
     4. tiene di nuovo solo il componente più grande
     5. ricalcola le proprietà finali
     """
-
-    num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(
         mask.astype(np.uint8),
         connectivity=8
     )
@@ -173,7 +190,7 @@ def select_main_component(mask):
         return None, np.zeros_like(mask)
 
     # Componente candidato più grande
-    best_label, best_area = max(candidates, key=lambda x: x[1])
+    best_label, _ = max(candidates, key=lambda x: x[1])
 
     clean_mask = np.zeros_like(mask)
     clean_mask[labels == best_label] = 255
@@ -181,7 +198,7 @@ def select_main_component(mask):
     # Riempie buchi interni
     clean_mask = fill_holes(clean_mask)
 
-    # Passaggio cruciale: forza un solo componente finale
+    # Forza un solo componente finale
     clean_mask = keep_largest_component(clean_mask)
 
     # Ricalcola proprietà finali sulla maschera definitiva
@@ -191,17 +208,186 @@ def select_main_component(mask):
     if len(props) == 0:
         return None, clean_mask
 
-    # Ora deve essercene uno solo, ma per sicurezza prendo il maggiore
     final_prop = max(props, key=lambda p: p.area)
 
     return final_prop, clean_mask
 
 
-def draw_overlay(frame_bgr, prop, clean_mask):
+# =========================
+# HEAD / BODY ENDPOINTS
+# =========================
+
+def compute_head_body_points(clean_mask, x_offset=0, y_offset=0):
+    """
+    Calcola head/body robusti lungo l'asse principale della maschera.
+
+    Metodo:
+    1. prende tutti i pixel bianchi della maschera
+    2. calcola l'asse principale tramite PCA/SVD
+    3. proietta i pixel lungo l'asse principale
+    4. identifica due bande terminali tramite percentili
+    5. calcola il centroide di ciascuna banda terminale
+    6. assegna head/body usando HEAD_DIRECTION_VECTOR
+
+    Questo evita che un singolo pixel spurio, una clorella inglobata o
+    una piccola protuberanza del bordo definiscano la testa.
+    """
+
+    ys, xs = np.where(clean_mask > 0)
+
+    if len(xs) < 20:
+        return None
+
+    coords = np.column_stack([xs, ys]).astype(float)  # [x, y]
+
+    # Centroide geometrico dei pixel della maschera
+    center = coords.mean(axis=0)
+
+    # Coordinate centrate
+    X = coords - center
+
+    # PCA via SVD
+    _, _, Vt = np.linalg.svd(X, full_matrices=False)
+
+    # Direzione principale della nuvola di pixel
+    main_axis = Vt[0]
+    main_axis = main_axis / np.linalg.norm(main_axis)
+
+    # Proiezioni lungo asse principale
+    proj = X @ main_axis
+
+    # Percentili robusti
+    p_low = np.percentile(proj, ENDPOINT_LOW_PERCENTILE)
+    p_high = np.percentile(proj, ENDPOINT_HIGH_PERCENTILE)
+
+    # Ampiezza della banda terminale in percentuale della lunghezza proiettata
+    proj_range = p_high - p_low
+
+    if proj_range <= 0:
+        return None
+
+    band_width = (ENDPOINT_BAND_PERCENT / 100.0) * proj_range
+
+    # Bande terminali robuste
+    low_band_mask = proj <= (p_low + band_width)
+    high_band_mask = proj >= (p_high - band_width)
+
+    if low_band_mask.sum() < 3 or high_band_mask.sum() < 3:
+        return None
+
+    low_endpoint = coords[low_band_mask].mean(axis=0)
+    high_endpoint = coords[high_band_mask].mean(axis=0)
+
+    # Lunghezza robusta lungo la proiezione, non distanza Euclidea tra pixel estremi
+    robust_length_px = p_high - p_low
+
+    # Distanza euclidea tra i centroidi robusti delle due bande
+    centroid_endpoint_distance_px = np.linalg.norm(high_endpoint - low_endpoint)
+
+    # Assegna head/body usando una direzione preferenziale
+    head_dir = np.array(HEAD_DIRECTION_VECTOR, dtype=float)
+
+    if np.linalg.norm(head_dir) == 0:
+        raise ValueError("HEAD_DIRECTION_VECTOR cannot be zero.")
+
+    head_dir = head_dir / np.linalg.norm(head_dir)
+
+    score_low = low_endpoint @ head_dir
+    score_high = high_endpoint @ head_dir
+
+    if score_high >= score_low:
+        head = high_endpoint
+        body = low_endpoint
+    else:
+        head = low_endpoint
+        body = high_endpoint
+
+    # Coordinate full-frame
+    head_x = float(head[0] + x_offset)
+    head_y = float(head[1] + y_offset)
+
+    body_x = float(body[0] + x_offset)
+    body_y = float(body[1] + y_offset)
+
+    center_x = float(center[0] + x_offset)
+    center_y = float(center[1] + y_offset)
+
+    # Vettore body -> head
+    axis_bh = np.array([head_x - body_x, head_y - body_y], dtype=float)
+    axis_bh_norm = np.linalg.norm(axis_bh)
+
+    if axis_bh_norm > 0:
+        axis_bh_unit = axis_bh / axis_bh_norm
+    else:
+        axis_bh_unit = np.array([np.nan, np.nan])
+
+    # Angolo dell'asse body-head in coordinate immagine
+    # Nota: y cresce verso il basso.
+    body_head_angle_rad = np.arctan2(head_y - body_y, head_x - body_x)
+
+    return {
+        "head_x_px": head_x,
+        "head_y_px": head_y,
+        "body_x_px": body_x,
+        "body_y_px": body_y,
+        "endpoint_center_x_px": center_x,
+        "endpoint_center_y_px": center_y,
+
+        # Lunghezza robusta lungo l'asse principale
+        "end_to_end_length_px": float(robust_length_px),
+
+        # Distanza euclidea tra centroidi terminali robusti
+        "endpoint_centroid_distance_px": float(centroid_endpoint_distance_px),
+
+        "body_to_head_ex": float(axis_bh_unit[0]),
+        "body_to_head_ey": float(axis_bh_unit[1]),
+        "body_head_angle_rad": float(body_head_angle_rad),
+
+        # Diagnostica utile
+        "endpoint_low_percentile": float(ENDPOINT_LOW_PERCENTILE),
+        "endpoint_high_percentile": float(ENDPOINT_HIGH_PERCENTILE),
+        "endpoint_band_percent": float(ENDPOINT_BAND_PERCENT),
+    }
+
+def empty_head_body_data():
+    """
+    Dizionario vuoto per frame in cui non vengono trovati endpoints.
+    """
+    return {
+        "head_x_px": np.nan,
+        "head_y_px": np.nan,
+        "body_x_px": np.nan,
+        "body_y_px": np.nan,
+        "endpoint_center_x_px": np.nan,
+        "endpoint_center_y_px": np.nan,
+        "end_to_end_length_px": np.nan,
+        "endpoint_centroid_distance_px": np.nan,
+        "body_to_head_ex": np.nan,
+        "body_to_head_ey": np.nan,
+        "body_head_angle_rad": np.nan,
+        "endpoint_low_percentile": np.nan,
+        "endpoint_high_percentile": np.nan,
+        "endpoint_band_percent": np.nan,
+    }
+
+
+# =========================
+# OVERLAY
+# =========================
+
+def draw_overlay(frame_bgr, prop, clean_mask_full, endpoint_data=None):
+    """
+    Disegna:
+    - contorno verde della maschera
+    - centroide rosso
+    - body blu
+    - head giallo
+    - linea body-head ciano
+    """
     overlay = frame_bgr.copy()
 
     contours, _ = cv2.findContours(
-        clean_mask,
+        clean_mask_full,
         cv2.RETR_EXTERNAL,
         cv2.CHAIN_APPROX_SIMPLE
     )
@@ -211,25 +397,76 @@ def draw_overlay(frame_bgr, prop, clean_mask):
         largest_contour = max(contours, key=cv2.contourArea)
         cv2.drawContours(overlay, [largest_contour], -1, (0, 255, 0), 1)
 
+    # Centroide della regione segmentata
     if prop is not None:
         cy, cx = prop.centroid
 
-        cx = int(round(cx))
-        cy = int(round(cy))
+        # Attenzione: se ROI non è None, prop è in coordinate ROI.
+        # Il centroide full-frame viene già salvato nel CSV.
+        # Qui per il disegno usiamo endpoint_center se disponibile,
+        # altrimenti il prop locale è corretto solo quando ROI=None.
+        if endpoint_data is not None and not np.isnan(endpoint_data["endpoint_center_x_px"]):
+            cx_draw = int(round(endpoint_data["endpoint_center_x_px"]))
+            cy_draw = int(round(endpoint_data["endpoint_center_y_px"]))
+        else:
+            cx_draw = int(round(cx))
+            cy_draw = int(round(cy))
 
-        cv2.circle(overlay, (cx, cy), 4, (0, 0, 255), -1)
+        cv2.circle(overlay, (cx_draw, cy_draw), 4, (0, 0, 255), -1)
 
         text = f"area={int(prop.area)}"
         cv2.putText(
             overlay,
             text,
-            (cx + 8, cy - 8),
+            (cx_draw + 8, cy_draw - 8),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.45,
             (0, 0, 255),
             1,
             cv2.LINE_AA
         )
+
+    # Head/body endpoints
+    if endpoint_data is not None:
+        hx = endpoint_data["head_x_px"]
+        hy = endpoint_data["head_y_px"]
+        bx = endpoint_data["body_x_px"]
+        by = endpoint_data["body_y_px"]
+
+        if not any(np.isnan([hx, hy, bx, by])):
+            head = (int(round(hx)), int(round(hy)))
+            body = (int(round(bx)), int(round(by)))
+
+            # body: blu
+            cv2.circle(overlay, body, 5, (255, 0, 0), -1)
+
+            # head: giallo
+            cv2.circle(overlay, head, 5, (0, 255, 255), -1)
+
+            # asse body-head: ciano
+            cv2.line(overlay, body, head, (255, 255, 0), 1)
+
+            cv2.putText(
+                overlay,
+                "body",
+                (body[0] + 6, body[1] + 6),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.45,
+                (255, 0, 0),
+                1,
+                cv2.LINE_AA
+            )
+
+            cv2.putText(
+                overlay,
+                "head",
+                (head[0] + 6, head[1] - 6),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.45,
+                (0, 255, 255),
+                1,
+                cv2.LINE_AA
+            )
 
     return overlay
 
@@ -246,7 +483,7 @@ if len(image_files) == 0:
 rows = []
 
 for i, path in enumerate(image_files):
-    frame = cv2.imread(str(path))
+    frame = cv2.imread(str(path), cv2.IMREAD_COLOR)
 
     if frame is None:
         print(f"Could not read image: {path}")
@@ -282,6 +519,8 @@ for i, path in enumerate(image_files):
             "quality": 0
         }
 
+        row.update(empty_head_body_data())
+
         overlay = frame_original.copy()
         cv2.putText(
             overlay,
@@ -299,6 +538,15 @@ for i, path in enumerate(image_files):
     else:
         cy, cx = prop.centroid
 
+        endpoint_data = compute_head_body_points(
+            clean_mask,
+            x_offset=x_offset,
+            y_offset=y_offset
+        )
+
+        if endpoint_data is None:
+            endpoint_data = empty_head_body_data()
+
         row = {
             "frame": i,
             "filename": path.name,
@@ -310,6 +558,8 @@ for i, path in enumerate(image_files):
             "orientation_rad": prop.orientation,
             "quality": 1
         }
+
+        row.update(endpoint_data)
 
         # Ricostruisci maschera full-frame se è stato fatto crop.
         full_clean_mask = np.zeros(frame_original.shape[:2], dtype=np.uint8)
@@ -323,7 +573,8 @@ for i, path in enumerate(image_files):
         overlay = draw_overlay(
             frame_original,
             prop,
-            full_clean_mask
+            full_clean_mask,
+            endpoint_data=endpoint_data
         )
 
     rows.append(row)
@@ -336,6 +587,10 @@ for i, path in enumerate(image_files):
 
     print(f"Processed {i+1}/{len(image_files)}: {path.name}")
 
+
+# =========================
+# SAVE CSV
+# =========================
 
 df = pd.DataFrame(rows)
 csv_path = OUTPUT_FOLDER / "tracking_results.csv"
