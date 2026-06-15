@@ -1,4 +1,4 @@
-# Lacrymaria Kinematics
+# lacrymaria-centroid-tracking
 
 A reproducible Python pipeline for extracting centroid-based kinematics from microscopy image sequences of *Lacrymaria*.
 
