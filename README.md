@@ -73,7 +73,7 @@ These quantities are planned extensions. The present repository should therefore
 Recommended structure:
 
 ```
-lacrymaria-kinematics/
+lacrymaria-centroid-tracking/
 |
 |-- README.md
 |-- requirements.txt
@@ -83,21 +83,15 @@ lacrymaria-kinematics/
 |   |-- track_lacrymaria_basic.py
 |   |-- plot_tracking_results.py
 |
-|-- data/
-|   |-- README.md
-|   |-- raw_frames/
-|   |-- normalized_frames/
+|-- frames/
+|   |-- .gitkeep
 |
-|-- results/
-|   |-- README.md
-|   |-- overlays/
-|   |-- masks/
-|   |-- plots/
-|   |-- csv/
+|-- output/
+|   |-- .gitkeep
 |
 |-- example_outputs/
-|   |-- example_overlay.png
 |   |-- example_mask.png
+|   |-- example_overlay.png
 |   |-- example_summary_panel.png
 |
 |-- docs/
@@ -108,29 +102,7 @@ lacrymaria-kinematics/
 
 ## Workflow
 
-### 1. Normalize frames
-
-Raw microscopy frames may have inconsistent formats, bit depths, metadata, or color channels. The normalization script converts them into clean 8-bit PNG images.
-
-Command:
-
-```
-python scripts/normalize_frames.py
-```
-
-Typical input:
-
-```
-data/raw_frames/
-```
-
-Typical output:
-
-```
-data/normalized_frames/
-```
-
-### 2. Run segmentation and centroid tracking
+### 1. Run segmentation and centroid tracking
 
 The tracking script reads the normalized frames, segments the organism, extracts the main connected component, and saves centroid-based measurements.
 
@@ -143,14 +115,14 @@ python scripts/track_lacrymaria_basic.py
 Typical outputs:
 
 ```
-results/masks/
-results/overlays/
-results/csv/tracking_results.csv
+output/masks/
+output/overlays/
+output/tracking_results.csv
 ```
 
 The overlay images are essential for visual inspection. They show the original microscopy frame together with the detected contour and centroid.
 
-### 3. Plot, clean, and inspect the trajectory
+### 1. Plot, clean, and inspect the trajectory
 
 The plotting script reads the tracking CSV, performs quality-control diagnostics, handles bad frames, computes PCA trajectory coordinates, and generates summary plots.
 
@@ -163,9 +135,9 @@ python scripts/plot_tracking_results.py
 Typical outputs:
 
 ```
-results/plots/
-results/csv/tracking_results_with_qc_raw.csv
-results/csv/tracking_results_clean_interpolated.csv
+output/plots/
+output/plots_clean/tracking_results_with_qc_raw.csv
+output/plots_clean/tracking_results_clean_interpolated.csv
 ```
 
 ## Main outputs
