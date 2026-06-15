@@ -2,7 +2,7 @@
 
 A reproducible Python pipeline for extracting centroid-based kinematics from microscopy image sequences of *Lacrymaria*.
 
-This project provides a first quantitative layer between raw microscopy observations and reduced mechanical modeling. It includes frame normalization, organism segmentation, centroid tracking, visual quality control, bad-frame handling, and projection of the measured trajectory onto its principal direction of motion.
+This project provides a first quantitative layer between raw microscopy observations and reduced mechanical modeling. It includes organism segmentation, centroid tracking, visual quality control, bad-frame handling, and projection of the measured trajectory onto its principal direction of motion.
 
 The current pipeline should be interpreted as a robust baseline for global kinematic extraction. It does not yet perform full body-tip tracking or centerline reconstruction.
 
